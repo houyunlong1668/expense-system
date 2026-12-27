@@ -105,10 +105,25 @@ jobs:
             "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'REMOTE'
           set -euo pipefail
           cd /home/user/expense-system
-          rm -rf src/ExpenseApi web-dist
-          tar -xzf /tmp/expense-release.tar.gz -C /home/user/expense-system
-          rm -f /tmp/expense-release.tar.gz
+          TMP_DIR=$(mktemp -d /tmp/expense-release.XXXXXX)
+          trap 'rm -rf "$TMP_DIR" /tmp/expense-release.tar.gz' EXIT
+          tar -xzf /tmp/expense-release.tar.gz -C "$TMP_DIR"
+
+          rm -rf src/ExpenseApi
+          mkdir -p src
+          cp -r "$TMP_DIR/src/ExpenseApi" src/ExpenseApi
+
+          # 保留 web-dist 目录 inode（expense-web 通过 bind mount 挂载该目录），只清空内容后覆盖
+          mkdir -p web-dist
+          find web-dist -mindepth 1 -delete
+          cp -r "$TMP_DIR/web-dist/." web-dist/
+
+          cp "$TMP_DIR/.dockerignore" .dockerignore
+          cp "$TMP_DIR/docker-compose.prod.yml" docker-compose.prod.yml
+          # 覆盖内容而不替换文件 inode（deploy/nginx.conf 以单文件 bind mount 挂载到 expense-web）
+          cp "$TMP_DIR/deploy/nginx.conf" deploy/nginx.conf
           chmod 644 deploy/nginx.conf
+
           docker compose -f docker-compose.prod.yml up -d --build api
           sleep 3
           docker exec expense-web nginx -t

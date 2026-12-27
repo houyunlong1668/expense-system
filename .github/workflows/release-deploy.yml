@@ -69,7 +69,7 @@ jobs:
           cp docker-compose.prod.yml .dockerignore release-bundle/
           cp web/expense-web/nginx.conf release-bundle/deploy/nginx.conf
           tar -czf expense-release.tar.gz -C release-bundle .
-          tar -tzf expense-release.tar.gz | head -20
+          ls -lh expense-release.tar.gz
 
       - name: Configure SSH
         env:

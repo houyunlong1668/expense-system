@@ -1,0 +1,88 @@
+@ExpenseApi_HostAddress = http://localhost:5083
+
+### 登录获取 Token
+POST {{ExpenseApi_HostAddress}}/api/auth/login
+Content-Type: application/json
+
+{
+  "username": "employee",
+  "password": "123456"
+}
+
+### 获取当前登录用户（把上一步返回的 token 填入下方）
+@token = 在这里粘贴登录返回的token
+
+GET {{ExpenseApi_HostAddress}}/api/auth/me
+Authorization: Bearer {{token}}
+
+### 费用科目字典
+GET {{ExpenseApi_HostAddress}}/api/dictionaries/categories
+Authorization: Bearer {{token}}
+
+### 我的报销列表
+GET {{ExpenseApi_HostAddress}}/api/claims/my
+Authorization: Bearer {{token}}
+
+### 保存报销草稿
+POST {{ExpenseApi_HostAddress}}/api/claims/draft
+Content-Type: application/json
+Authorization: Bearer {{token}}
+
+{
+  "title": "12月出差差旅费报销",
+  "categoryId": 1,
+  "remark": "示例备注",
+  "items": [
+    {
+      "invoiceNo": "INV2026120001",
+      "invoiceDate": "2026-12-01",
+      "categoryId": 1,
+      "amount": 100.00,
+      "taxRate": 0.09,
+      "description": "高铁票"
+    }
+  ]
+}
+
+### 查看报销详情（替换 {id} 为实际单据 ID）
+GET {{ExpenseApi_HostAddress}}/api/claims/1
+Authorization: Bearer {{token}}
+
+### 修改草稿 / 已驳回 / 已撤回单据（version 填详情返回的 version）
+PUT {{ExpenseApi_HostAddress}}/api/claims/1
+Content-Type: application/json
+Authorization: Bearer {{token}}
+
+{
+  "title": "12月出差差旅费报销（修改）",
+  "categoryId": 1,
+  "remark": "修改备注",
+  "version": 1,
+  "items": [
+    {
+      "invoiceNo": "INV2026120001",
+      "invoiceDate": "2026-12-01",
+      "categoryId": 1,
+      "amount": 120.00,
+      "taxRate": 0.09,
+      "description": "高铁票改签差价"
+    }
+  ]
+}
+
+### 发票占用预检（只查占用状态单据，不拦截保存草稿）
+POST {{ExpenseApi_HostAddress}}/api/claims/invoice-check
+Content-Type: application/json
+Authorization: Bearer {{token}}
+
+{
+  "invoiceNos": ["INV2026120001", "INV2026120002"]
+}
+
+### 删除草稿（仅 Draft 状态本人单据）
+DELETE {{ExpenseApi_HostAddress}}/api/claims/1
+Authorization: Bearer {{token}}
+
+### 作废单据（仅 Rejected / Withdrawn 状态本人单据）
+POST {{ExpenseApi_HostAddress}}/api/claims/1/cancel
+Authorization: Bearer {{token}}

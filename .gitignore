@@ -1,0 +1,15 @@
+bin/
+obj/
+appsettings.Local.json
+appsettings.*.Local.json
+.vs/
+node_modules/
+dist/
+*.user
+uploads/
+.vite/
+.env
+.env.*
+!.env.example
+certbot/
+

@@ -54,7 +54,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File tests/smoke-readonly.ps1
 - `appsettings.json` 不含敏感值；本地用被 `.gitignore` 忽略的 `src/ExpenseApi/appsettings.Local.json`（连接串 + `Jwt:Key`，密钥须 ≥32 字节）或环境变量 `ConnectionStrings__DefaultConnection`、`Jwt__Key`。缺失时 `Program.cs` 启动即抛明确异常。
 - `global.json` 锁定 .NET SDK `10.0.201`。MySQL 驱动是 Oracle 官方 `MySql.EntityFrameworkCore`（不是 Pomelo）。
 - 仅 `Development` 环境执行 `DbSeeder.SeedAsync`；容器化生产环境通过配置 `Database__AutoMigrate=true` 在启动时执行迁移并写入种子（见 `Program.cs`，已有部门数据时种子自动跳过）。种子数据：4 部门、8 个演示账号统一密码 `123456`、6 科目、3 档审批规则 `[0,1000)/[1000,10000)/[10000,+∞)`、当月与下月每部门 50000 预算。
-- 生产部署文件：`src/ExpenseApi/Dockerfile`、`docker-compose.prod.yml`、`.dockerignore`、`.env.example`、`web/expense-web/nginx.conf`；服务器部署说明与架构见 `docs/部署上线说明.md`（线上入口 `https://api.ikonwmyself.online`，宿主机 Nginx 反向代理到 `127.0.0.1:8080` 的 `expense-web` 容器）。生产环境设置 `ReverseProxy__TrustForwardedHeaders=true`，`Program.cs` 信任代理的 `X-Forwarded-For/Proto`（`ForwardLimit=2`）；另有匿名健康检查 `GET /api/health`。
+- 生产部署文件：`src/ExpenseApi/Dockerfile`、`docker-compose.prod.yml`、`.dockerignore`、`.env.example`、`web/expense-web/nginx.conf`（容器内网关）、`web/expense-web/nginx.host.conf`（宿主机 TLS Nginx 参考）、`deploy/`（备份与 cron 脚本）、`.github/workflows/release-deploy.yml`（GitHub Release 自动部署）；服务器部署说明与架构见 `docs/部署上线说明.md`。线上入口 `https://www.ikonwmyself.online`（`api` 子域同样可用），宿主机 Nginx（`/etc/nginx/conf.d/expense-system.conf`，Let's Encrypt 证书自动续期）反向代理到 `127.0.0.1:8080` 的 `expense-web` 容器。生产环境设置 `ReverseProxy__TrustForwardedHeaders=true`，`Program.cs` 信任代理的 `X-Forwarded-For/Proto`（`ForwardLimit=2`）；另有匿名健康检查 `GET /api/health`。
 - 开发时保持一个 WSL 终端驻留；WSL 无进程会自动关机导致 Docker 断连，不要写循环重启 WSL 的脚本。
 
 ## 后端架构（`src/ExpenseApi`）

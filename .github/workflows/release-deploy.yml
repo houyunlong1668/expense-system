@@ -1,0 +1,129 @@
+name: Release Deploy
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要部署的 Git ref（Release tag，如 v1.0.0；测试可填 main）"
+        required: true
+        type: string
+
+concurrency:
+  group: production-release-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Build and deploy release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve target ref
+        id: target
+        run: |
+          set -euo pipefail
+          REF="${{ github.event.release.tag_name || inputs.tag }}"
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+          echo "Deploying ref: $REF"
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.target.outputs.ref }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/expense-web/package-lock.json
+
+      - name: Frontend test and build
+        working-directory: web/expense-web
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.201
+
+      - name: Backend build
+        run: dotnet build src/ExpenseApi/ExpenseApi.csproj -c Release --nologo
+
+      - name: Package release bundle
+        run: |
+          set -euo pipefail
+          rm -rf release-bundle expense-release.tar.gz
+          mkdir -p release-bundle/src release-bundle/deploy
+          cp -r src/ExpenseApi release-bundle/src/ExpenseApi
+          rm -rf release-bundle/src/ExpenseApi/bin release-bundle/src/ExpenseApi/obj release-bundle/src/ExpenseApi/uploads
+          rm -f release-bundle/src/ExpenseApi/appsettings.Local.json
+          cp -r web/expense-web/dist release-bundle/web-dist
+          cp docker-compose.prod.yml .dockerignore release-bundle/
+          cp web/expense-web/nginx.conf release-bundle/deploy/nginx.conf
+          tar -czf expense-release.tar.gz -C release-bundle .
+          tar -tzf expense-release.tar.gz | head -20
+
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          echo "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          echo "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          ssh-keygen -y -f ~/.ssh/id_ed25519 > /dev/null
+
+      - name: Upload release bundle
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+        run: |
+          set -euo pipefail
+          scp -P "$DEPLOY_PORT" -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes \
+            expense-release.tar.gz "$DEPLOY_USER@$DEPLOY_HOST:/tmp/expense-release.tar.gz"
+
+      - name: Deploy on server and verify health
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+        run: |
+          set -euo pipefail
+          ssh -p "$DEPLOY_PORT" -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes \
+            "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          cd /home/user/expense-system
+          rm -rf src/ExpenseApi web-dist
+          tar -xzf /tmp/expense-release.tar.gz -C /home/user/expense-system
+          rm -f /tmp/expense-release.tar.gz
+          chmod 644 deploy/nginx.conf
+          docker compose -f docker-compose.prod.yml up -d --build api
+          sleep 3
+          docker exec expense-web nginx -t
+          docker exec expense-web nginx -s reload
+          echo 'waiting for API health...'
+          ok=0
+          for i in $(seq 1 45); do
+            if curl -sf http://127.0.0.1:8080/api/health >/dev/null; then ok=1; break; fi
+            sleep 2
+          done
+          if [ "$ok" != "1" ]; then
+            echo 'API health check failed, recent logs:'
+            docker compose -f docker-compose.prod.yml logs --tail=100 api
+            exit 1
+          fi
+          curl -sf https://www.ikonwmyself.online/api/health >/dev/null
+          echo 'DEPLOY_OK'
+          REMOTE

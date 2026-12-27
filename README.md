@@ -236,11 +236,12 @@ npm run dev
 
 ## 七、生产环境部署（已上线）
 
-生产环境已部署在阿里云 ECS `120.26.250.125`（Ubuntu 26.04 + Docker），通过宿主机 Nginx 提供 HTTPS，容器编排为 `mysql + api + web`（独立 `docker-compose.prod.yml`，数据与附件使用 Docker 卷持久化）：
+生产环境已部署在阿里云 ECS `120.26.250.125`（Ubuntu 26.04 + Docker），通过宿主机 Nginx 提供 HTTPS（Let's Encrypt，SAN 覆盖 `www` 与 `api`，每日自动续期），容器编排为 `mysql + api + web`（独立 `docker-compose.prod.yml`，数据与附件使用 Docker 卷持久化并每日备份）：
 
-- 线上地址：**`https://api.ikonwmyself.online`**（`http://www.ikonwmyself.online` 自动跳转至此）
-- 健康检查：`https://api.ikonwmyself.online/api/health`
-- 完整架构、部署/更新/备份命令与已知限制见 [`docs/部署上线说明.md`](docs/部署上线说明.md)
+- 线上地址：**`https://www.ikonwmyself.online`**（`https://api.ikonwmyself.online` 同样可用；HTTP 自动跳转 HTTPS）
+- 健康检查：`https://www.ikonwmyself.online/api/health`
+- 自动部署：发布 GitHub Release 后由 [`.github/workflows/release-deploy.yml`](.github/workflows/release-deploy.yml) 自动构建并部署到服务器
+- 完整架构、部署/更新/备份命令与上线说明见 [`docs/部署上线说明.md`](docs/部署上线说明.md)
 
 ## 八、交付与后续准备
 

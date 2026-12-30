@@ -33,6 +33,26 @@ body,
   }
 }
 
+/* ---------- 移动端软键盘弹起（html.keyboard-open 由 MainLayout 维护） ----------
+   弹窗顶部对齐并限制高度、内部可滚动，避免输入框被软键盘遮挡 */
+html.keyboard-open .el-overlay-dialog {
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+html.keyboard-open .el-dialog {
+  margin-top: 12px !important;
+  margin-bottom: 12px !important;
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+}
+
+html.keyboard-open .el-message-box {
+  margin-top: 12px;
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+}
+
 /* ---------- 移动端通用卡片列表（各页面窄屏时用卡片替代宽表格） ---------- */
 .mobile-card-list {
   display: flex;

@@ -77,7 +77,70 @@ function syncViewport() {
   const mobile = window.innerWidth <= 992
   if (mobile !== isMobile.value) {
     isMobile.value = mobile
-    if (!mobile) sidebarOpen.value = false
+    if (!mobile) {
+      sidebarOpen.value = false
+      updateKeyboardState(false)
+    }
+  }
+}
+
+// ---------- 移动端软键盘适配 ----------
+// 输入法弹起时：隐藏悬浮底部导航（否则会随视口缩小上浮遮挡内容），并把聚焦的输入框滚入可视区
+const keyboardOpen = ref(false)
+let focusOutTimer: ReturnType<typeof setTimeout> | null = null
+
+function isEditableElement(el: Element | null): el is HTMLElement {
+  if (!el || !(el instanceof HTMLElement)) return false
+  if (el.tagName === 'TEXTAREA') return true
+  if (el.tagName === 'INPUT') {
+    const type = ((el as HTMLInputElement).type || 'text').toLowerCase()
+    return !['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image', 'range', 'color', 'hidden'].includes(type)
+  }
+  return el.isContentEditable === true
+}
+
+function updateKeyboardState(open: boolean) {
+  if (keyboardOpen.value === open) return
+  keyboardOpen.value = open
+  document.documentElement.classList.toggle('keyboard-open', open)
+}
+
+function handleFocusIn(event: FocusEvent) {
+  if (!isMobile.value) return
+  if (focusOutTimer) {
+    clearTimeout(focusOutTimer)
+    focusOutTimer = null
+  }
+  if (!isEditableElement(event.target as Element)) return
+  updateKeyboardState(true)
+  // 等软键盘动画结束后把输入框滚动到可视区域中间，避免被键盘或底部栏遮挡
+  window.setTimeout(() => {
+    const active = document.activeElement
+    if (isEditableElement(active)) {
+      active.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    }
+  }, 300)
+}
+
+function handleFocusOut() {
+  if (!isMobile.value) return
+  // 焦点可能在多个输入框之间切换，延迟判断是否真正离开输入状态
+  if (focusOutTimer) clearTimeout(focusOutTimer)
+  focusOutTimer = window.setTimeout(() => {
+    if (!isEditableElement(document.activeElement)) {
+      updateKeyboardState(false)
+    }
+  }, 150)
+}
+
+// iOS Safari 等浏览器在软键盘弹起时仅缩小 visualViewport，用高度差兜底判断键盘状态
+function handleVisualViewportResize() {
+  if (!isMobile.value || !window.visualViewport) return
+  const gap = window.innerHeight - window.visualViewport.height
+  if (gap > 120) {
+    updateKeyboardState(true)
+  } else if (gap < 60 && !isEditableElement(document.activeElement)) {
+    updateKeyboardState(false)
   }
 }
 
@@ -149,6 +212,9 @@ onMounted(() => {
   syncViewport()
   window.addEventListener('resize', syncViewport)
   window.addEventListener('keydown', handleKeydown)
+  document.addEventListener('focusin', handleFocusIn, true)
+  document.addEventListener('focusout', handleFocusOut, true)
+  window.visualViewport?.addEventListener('resize', handleVisualViewportResize)
   fetchNotifications()
   // 30 秒兜底轮询 + SSE 实时刷新（审批/打款/退回/已读等操作后立即更新铃铛）
   pollTimer = setInterval(() => fetchNotifications(), 30000)
@@ -160,6 +226,11 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener('resize', syncViewport)
   window.removeEventListener('keydown', handleKeydown)
+  document.removeEventListener('focusin', handleFocusIn, true)
+  document.removeEventListener('focusout', handleFocusOut, true)
+  window.visualViewport?.removeEventListener('resize', handleVisualViewportResize)
+  document.documentElement.classList.remove('keyboard-open')
+  if (focusOutTimer) clearTimeout(focusOutTimer)
   if (pollTimer) clearInterval(pollTimer)
   unsubscribeRealtime?.()
 })
@@ -171,7 +242,7 @@ function handleLogout() {
 </script>
 
 <template>
-  <el-container class="app-shell">
+  <el-container class="app-shell" :class="{ 'keyboard-open': keyboardOpen }">
     <div v-if="isMobile && sidebarOpen" class="sidebar-mask" aria-hidden="true" @click="closeSidebar"></div>
 
     <el-aside
@@ -692,6 +763,11 @@ function handleLogout() {
     padding: 12px !important;
     padding-bottom: calc(94px + env(safe-area-inset-bottom, 0px)) !important;
   }
+
+  /* 软键盘弹起时内容区不再为底部导航预留空白，让输入框有更大可视空间 */
+  .app-shell.keyboard-open .main-content {
+    padding-bottom: 12px !important;
+  }
 }
 
 /* ---------- 移动端悬浮胶囊底部导航栏（替代左侧菜单，溢出入口收入「更多」抽屉） ---------- */
@@ -715,6 +791,15 @@ function handleLogout() {
   box-shadow:
     0 12px 32px rgba(15, 23, 42, 0.16),
     0 2px 8px rgba(15, 23, 42, 0.06);
+  transition: transform 0.2s ease, opacity 0.2s ease, visibility 0.2s ease;
+}
+
+/* 软键盘弹起时底部导航下滑隐藏，避免随可视视口缩小上浮遮挡输入区域 */
+.app-shell.keyboard-open .bottom-nav {
+  transform: translateX(-50%) translateY(calc(100% + 28px + env(safe-area-inset-bottom, 0px)));
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .bottom-nav-item {
@@ -791,7 +876,8 @@ function handleLogout() {
   .sidebar,
   .side-menu :deep(.el-menu-item),
   .sidebar-close,
-  .bottom-nav-item {
+  .bottom-nav-item,
+  .bottom-nav {
     transition: none;
   }
 }

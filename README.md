@@ -118,7 +118,7 @@ dotnet run
   pwsh -NoProfile -ExecutionPolicy Bypass -File tests/smoke-readonly.ps1
   ```
   默认检查 `http://localhost:5083`，可用 `-BaseUrl` 指向其他实例；演示密码可用环境变量 `EXPENSE_DEMO_PASSWORD` 覆盖。脚本会发起 10 次登录请求，若一分钟内连续多次运行触发 429 限流，等待 1 分钟后重试即可。
-- 后端集成测试（22 条，需 MySQL 容器已启动；自动重建独立测试库 `expense_db_test`，库名必须以 `_test` 结尾，不会触碰演示库 `expense_db`；可用 `EXPENSE_TEST_CONNECTION` 覆盖连接串）：
+- 后端集成测试（25 条，需 MySQL 容器已启动；自动重建独立测试库 `expense_db_test`，库名必须以 `_test` 结尾，不会触碰演示库 `expense_db`；可用 `EXPENSE_TEST_CONNECTION` 覆盖连接串）：
   ```bash
   dotnet test tests/ExpenseApi.Tests/ExpenseApi.Tests.csproj
   ```
@@ -163,7 +163,7 @@ npm run dev
   - 审批链快照机制：主表增加 `RuleGroupId`（追溯用无 FK）、`CurrentApproverRole`、`BudgetMonth`（预算月份提交时锁定）；快照表含 `Round`、`StepNo`、`ApproverRole`、`NodeStatus`（含 `Skipped` 未审结），步骤号连续重排。
   - 并发与唯一性防线：`ExpenseClaims.Version` 乐观并发令牌（业务更新时需手动 `Version++`）；`ApprovalRecords(ClaimId, Round, StepNo)` 与 `ClaimApprovalSteps(ClaimId, Round, StepNo)` 联合唯一索引；并发冲突统一返回 HTTP 409 `ApiResult`。
   - 接口与输入防线：模型校验失败统一包装为 `ApiResult`（HTTP 400 + `message`）；单号 `ClaimNo` 生成捕获 MySQL 1062 自动重试；草稿创建校验用户启用状态、本单内发票号规范化（去空格转大写）查重、明细 ≤50 行、开票日期不晚于当天且不超 2 年。
-  - JWT 实时权限校验：`OnTokenValidated` 每次请求查库核对 `IsActive`、角色与部门，停用/改角色/调岗后旧 Token 立即失效（401）。
+  - JWT 实时权限校验：`OnTokenValidated` 每次请求查库核对 `IsActive`、角色、部门与 `TokenVersion`，停用/改角色/调岗/重置密码后旧 Token 立即失效（401；升级前未带 `tokenVersion` 声明的旧 Token 需重新登录）。
 - 种子数据（5 角色账号 + 跨部门对照账号、4 个部门、6 个科目、3 档金额审批规则 `[0,1000)` / `[1000,10000)` / `[10000,+∞)`、当月与下月预算）。
 - **草稿闭环接口**：
   - 详情 `GET /api/claims/{id}`（返回明细、附件元数据、当前轮审批节点快照、全部审批记录；权限：本人、本部门主管、财务、分管领导、Admin 可查，跨部门越权返回 403）。
@@ -188,14 +188,14 @@ npm run dev
   - 阶段⑤后端：
     - 统计报表 `GET /api/stats/overview?months=1..24`（Finance/Leader/Admin）：只统计 `Completed` 且 `CompletedAt` 在近 N 个自然月内的单据；趋势按月连续补零，部门排行按金额降序，科目占比按 `ExpenseItems` 明细行金额聚合（不是主科目）；返回总额、总税额、笔数、单均金额。
     - 审批规则 `/api/admin/rules`（仅 Admin，GET/POST/PUT/DELETE）：维护时必须配置 1~8 级审批步骤，角色白名单仅 DeptManager/Finance/Leader；区间 `[MinAmount, MaxAmount)` 且 MaxAmount 可为 null 表示无上限；启用规则之间不得重叠（创建/编辑在事务内 `FOR UPDATE` 锁定规则表串行校验）；编辑重建步骤先删后插避免联合唯一索引冲突；删除模板不影响历史单据快照。
-    - 用户管理 `/api/admin/users`（仅 Admin，GET/POST/PUT + `POST /{id}/reset-password`）：新账号密码 PBKDF2 哈希；角色/部门/启停变更后旧 JWT 在下一次请求立即 401；禁止当前管理员修改自己的角色/部门/启停，保证至少保留一名启用管理员；重置密码后旧密码立即失效。
+    - 用户管理 `/api/admin/users`（仅 Admin，GET/POST/PUT + `POST /{id}/reset-password`）：新账号密码 PBKDF2 哈希；角色/部门/启停变更后旧 JWT 在下一次请求立即 401；禁止当前管理员修改自己的角色/部门/启停，保证至少保留一名启用管理员；重置密码后旧密码立即失效，且 `TokenVersion` 自增使已签发的旧 JWT 在下一次请求立即 401。
     - 费用科目 `/api/admin/categories`（仅 Admin，GET/POST/PUT）：编码去空格转大写且唯一、创建后不可变；默认税率 0~1（库中 `DECIMAL(5,4)`）；支持名称/税率/排序/启停修改，停用后新建报销不可选、历史与统计不受影响。
     - 实时进度看板：`GET /api/dashboard/overview` 按登录角色返回数据范围统计、`下一步提示`、最多 8 张重点单据（进度说明 + 当前轮审批快照 + 待你处理/建议动作）与最近 5 条通知/未读数；`GET /api/dashboard/stream` 为 SSE 实时刷新流（connected 初始事件 + 15 秒心跳 + 业务写操作广播 `event: refresh`）。单例 `ProgressEventBus` 使用容量 1（DropOldest）通道合并并发事件，前端同一标签页共享连接并带指数退避重连、30 秒兜底轮询与窗口聚焦刷新；工作台与消息铃铛同时实时更新。
     - 事后稽核（8 状态机新增 `AuditRejected` 终态）：`GET /api/audits/claims`（仅 Finance/Admin）返回已归档与已稽核驳回单据及稽核状态/意见/稽核人；`POST /api/audits/{claimId}` 提交 `{ result: Passed|Rejected, comment, version }`。通过 → 保持 `Completed` 并在 `ApprovalRecords` 追加本轮快照之后的 `Approved` 审计记录；造假驳回 → 必填意见，追加 `Rejected` 审计记录（前缀“事后稽核认定造假驳回：”），状态转 `AuditRejected`、保留 `CompletedAt`、`Version++`、释放预算占用、**发票号继续占用**防重复报销、从统计报表剔除、通知申请人并提醒其他财务追回。仅支持单次终局稽核，并发“通过 vs 造假驳回”由主表行锁 + Version + 唯一索引保证只有一个生效；已稽核驳回单据不可编辑/重提/撤回/作废/再次稽核。
 
 **已通过的自动化与实库验证**：
 - `dotnet build`：0 警告、0 错误；前端 `npm run build`：`vue-tsc` 类型检查与 Vite 打包通过。
-- 自动化回归测试（2026-12-26 新增）：`dotnet test tests/ExpenseApi.Tests/ExpenseApi.Tests.csproj` 22 条集成测试全部通过（真实 MySQL 8 独立测试库 `expense_db_test`）；`npm test` 13 条 Vitest 单元测试全部通过；`.github/workflows/ci.yml` 提供同口径 CI 流水线。
+- 自动化回归测试（2026-12-26 新增，2026-12-31 补充安全/缺陷回归至 25 条）：`dotnet test tests/ExpenseApi.Tests/ExpenseApi.Tests.csproj` 25 条集成测试全部通过（真实 MySQL 8 独立测试库 `expense_db_test`）；`npm test` 13 条 Vitest 单元测试全部通过；`.github/workflows/ci.yml` 提供同口径 CI 流水线。
 - 移动端响应式适配（2026-12-26 完善）：登录、主布局（移动端底部导航栏 +「更多」完整菜单抽屉）、工作台、我的报销、新建/修改、报销详情（含发票明细/附件卡片）、审批待办/历史、财务打款、事后稽核、部门预算、审批规则、用户管理、费用科目全部支持手机/平板；可对照 [`docs/移动端适配说明.md`](docs/移动端适配说明.md) 在 375/390/768/1024 宽度下逐项验收。
 - 真实 MySQL 8（Docker 容器 `expense-mysql`）：`MigrateAsync()` 从空库跑通全部迁移并写入种子数据，验证 12 张业务表与唯一索引落库。
 - 第①②步冒烟测试通过：正确密码登录 200、错误密码 401、停用账号后旧 JWT 立即 401、模型校验统一 400 `message`、本单重复发票号拦截、未来开票日期拦截、3×100@13% 税额逐行舍入后求和为 34.50、跨草稿同票号允许暂存。
@@ -217,13 +217,16 @@ npm run dev
   - 阶段⑤统计与管理后台接口实库测试（2026-12-24 全部通过，测试后临时单据/用户/科目/规则全部清理，种子数据保持 8 用户/6 科目/3 规则）：
   - 审批规则：非 Admin 403；启用区间重叠 400；Employee 角色/最高≤最低/空步骤 400；停用规则可新建并编辑重建 3 级步骤，开启时重新校验重叠；删除测试规则后种子 3 条完整保留。
   - 费用科目：非 Admin 403；税率 >1 与非法编码 400；小写编码自动转大写；重复编码 409；修改名称/税率/排序/停用成功且编码不变。
-  - 用户管理：非 Admin 403；非法账号/短密码 400；新增用户可登录、重复账号 409；当前管理员自降权/自停用 400；改角色+部门后旧 Token 立即 401；停用后登录与旧 Token 均 401；重置密码后旧密码 401、新密码 200。
+  - 用户管理：非 Admin 403；非法账号/短密码 400；新增用户可登录、重复账号 409；当前管理员自降权/自停用 400；改角色+部门后旧 Token 立即 401；停用后登录与旧 Token 均 401；重置密码后旧密码 401、新密码 200、已签发旧 Token 立即 401。
   - 统计报表：仅 Finance/Leader/Admin 可查；构造 2 笔已完成（800 交通 3% + 1200 招待 6%）和 1 笔审批中 999 元，统计仅计入 2 笔：总额 2000、税额 91.22、均额 1000、当月趋势 2000/2 笔；部门排行市场部 1200 > 研发部 800；科目占比业务招待费 60% / 市内交通费 40%；`months=0/25` 返回 400。
 
 **安全与体验加固（2026-12-25 复审）**：
 - 敏感配置移出 `appsettings.json`，改用被忽略的 `appsettings.Local.json` 或环境变量；JWT 密钥强制至少 32 字节。
 - 登录接口按 IP 限流（20 次/分钟），账号不存在/停用/密码错误统一提示，降低暴力破解与账号枚举风险。
 - 审批动作与稽核结论增加枚举合法性校验；删除草稿时同步清理磁盘附件，杜绝孤儿文件。
+- 重置密码后旧 JWT 经 `TokenVersion` 实时比对立即 401；匿名健康检查仅返回 `{status, service}`；SSE 刷新事件不再携带单据 `claimId`。
+- 容器内 Nginx 统一追加 `Content-Security-Policy`、`X-Frame-Options: DENY`、`Permissions-Policy` 等安全响应头；GitHub Actions 固定到 commit SHA，部署工作流 `ref` 改为经环境变量传值并做字符白名单校验。
+- 提交/重提与修改草稿时单据 `DepartmentId` 同步为申请人当前部门（管理员调岗后预算与审批归属不漂移）；明细税率按 `DECIMAL(5,4)` 先舍入再算税额；报销标题禁止纯空格。
 - 财务回避：存在其他启用财务人员时禁止复核/打款本人报销单；本人提交的单据不进入本人事后稽核列表。仅配置单一财务账号的演示环境保留本人打款能力，避免待打款单据无人可办。
 - 前端：统计页 ECharts 改为按需注册（统计页 chunk 由约 1.1MB 降至约 556KB）；我的报销、用户管理、事后稽核、审批历史增加前端分页；报销详情路由允许 Admin 查看，修改页仅申请人本人可见。
 - 只读冒烟脚本 `tests/smoke-readonly.ps1`：37 项检查全部通过（登录、角色权限、跨部门/跨用户隔离，不修改业务数据）；核查时未执行会写入测试单据的全量工作流脚本，以保护现有演示数据。
@@ -248,4 +251,4 @@ npm run dev
 0. **毕业论文与手工测试记录（已生成）**：`../毕业论文/毕业论文正文.docx` / `.md`（约 2.3 万字、7 章、12 张表、21 张图：6 张设计图 + 15 张运行截图，Word 打开后右键目录“更新域”可生成页码）；`../毕业论文/手工测试记录.docx` / `.md`（67 条手工用例全部填写结果并嵌入 15 张截图）；`../毕业论文/截图/` 为原始高清截图。
 1. **开题报告材料包（已同步）**：`../开题报告材料包/开题报告材料包.md` 与 `.docx` 已更新为最终实现口径（12 张表、8 状态机含已稽核驳回、审批快照、预算硬拦截、并发防线、财务拒绝打款、事后稽核造假驳回、实时进度看板、8 个演示账号及阶段⑤后台与统计报表）；`图表/` 下 7 张 PNG/SVG 已重新生成，修改源为 `生成图表脚本.py` / `生成开题材料.py`。
 2. **系统测试与部署材料（已整理）**：见 [`docs/系统测试与部署说明.md`](docs/系统测试与部署说明.md)，包含环境与 `.wslconfig` 内存限额、Docker/后端/前端启动步骤、35 组测试用例矩阵与实库结果、测试数据清理策略及已知限制。
-3. **可选扩展（论文展望）**：发票号+发票代码复合查重与税局查验接口、附件 OCR 辅助核对、审批转办/委托、报表导出 Excel、部署 HTTPS 与操作审计日志、密码重置后旧 JWT 立即失效的 SecurityStamp 机制。
+3. **可选扩展（论文展望）**：发票号+发票代码复合查重与税局查验接口、附件 OCR 辅助核对、审批转办/委托、报表导出 Excel、部署 HTTPS 与操作审计日志、登录失败账号维度锁定、独立审计员角色等。

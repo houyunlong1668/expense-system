@@ -360,6 +360,8 @@ public class UserAdminService(AppDbContext db) : IUserAdminService
         var user = await db.Users.FirstOrDefaultAsync(u => u.Id == id)
             ?? throw new BusinessException("用户不存在", 404);
         user.PasswordHash = new PasswordHasher<User>().HashPassword(user, request.NewPassword);
+        // 令牌版本自增：重置密码后旧密码不能登录，已签发的旧 JWT 也在下一次请求被实时校验拒绝
+        user.TokenVersion++;
 
         try
         {

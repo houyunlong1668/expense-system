@@ -59,11 +59,10 @@ public class DashboardController(IDashboardService dashboardService, IProgressEv
                         if (!await waitTask) break;
                         ProgressEvent? latest = null;
                         while (reader.TryRead(out var evt)) latest = evt;
+                        // 仅广播事件类型，不携带 claimId 等他人单据标识，避免向无权限订阅者泄露业务动态
                         var json = JsonSerializer.Serialize(new
                         {
-                            type = latest?.Type ?? "refresh",
-                            claimId = latest?.ClaimId,
-                            at = DateTime.Now
+                            type = latest?.Type ?? "refresh"
                         });
                         await Response.WriteAsync($"event: refresh\ndata: {json}\n\n", ct);
                     }

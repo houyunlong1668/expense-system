@@ -42,7 +42,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File tests/smoke-readonly.ps1
 # 可选：-BaseUrl http://localhost:5083；演示密码用环境变量 EXPENSE_DEMO_PASSWORD 覆盖
 ```
 
-- 自动化测试分布：`tests/ExpenseApi.Tests/` 为后端集成测试（22 条，覆盖认证/权限隔离/草稿/审批链/驳回撤回重提/财务拒绝/并发/预算/发票/附件/稽核/统计/管理后台/看板）；前端 `src/utils/format.spec.ts` 为 Vitest 单测（税额舍入与日期格式）。CI 见 `.github/workflows/ci.yml`。
+- 自动化测试分布：`tests/ExpenseApi.Tests/` 为后端集成测试（25 条，覆盖认证/权限隔离/草稿/审批链/驳回撤回重提/财务拒绝/并发/预算/发票/附件/稽核/统计/管理后台/看板/调岗归属/税率精度/重置密码令牌失效）；前端 `src/utils/format.spec.ts` 为 Vitest 单测（税额舍入与日期格式）。CI 见 `.github/workflows/ci.yml`。
 - 后端测试库安全护栏：连接串库名必须以 `_test` 结尾（默认 `expense_db_test`，可用 `EXPENSE_TEST_CONNECTION` 覆盖），代码会拒绝指向演示库 `expense_db`；每次运行 `DROP/CREATE` 测试库并重新迁移+种子，每个用例前 `TestApp.ResetAsync()` 恢复基线（保留种子账号 ID 以复用缓存 Token）。新增集成测试：继承 `IntegrationTestBase`、加 `[Collection("api")]`，使用 `CreateDraftAsync/SubmitAsync/ReviewAsync/CompleteSmallClaimAsync` 等辅助方法。
 - 不要用写库测试污染演示库 `expense_db`；只读自检用 `tests/smoke-readonly.ps1`，人工接口验证可用 Swagger 或 `src/ExpenseApi/ExpenseApi.http`。
 - `Program.cs` 末尾的 `public partial class Program;` 仅供集成测试 `WebApplicationFactory<Program>` 使用，不要删除。
@@ -64,7 +64,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File tests/smoke-readonly.ps1
 - **Controller 保持很薄**：从 `ClaimTypes.NameIdentifier` 取 userId，调 Service，成功后调用 `IProgressEventBus.Publish(type, claimId)`；权限判断与业务规则都在 Service 层。控制器按领域拆成 `Controllers.cs`、`WorkflowControllers.cs`、`AdminControllers.cs`、`AuditController.cs`、`BudgetController.cs`、`DashboardController.cs`、`StatsController.cs`。
 - **Service 按领域合并多类文件**：`ClaimService`（草稿/详情/修改/删除/作废/提交/撤回/发票预检）、`ApprovalService`、`FinanceService`、`AttachmentService`、`BudgetService`、`AuditService`、`AdminServices`（规则/用户/科目）、`StatsService`、`DashboardService`、`NotificationService`、`AuthService`。`WorkflowShared.cs` 放共用口径：`ClaimAccess.CanView`、`ClaimSummaryMapping`、`WorkflowNotify.GetEligibleApproverIdsAsync/AddNotifications`。
 - **统一响应**：成功一律 HTTP 200 + `ApiResult<T> { code: 200, message, data }`；失败抛 `BusinessException(message, code)`，`ExceptionHandlingMiddleware` 以相同 HTTP 状态码输出同结构 `ApiResult`。`DbUpdateConcurrencyException`、MySQL 1062 唯一键、1213 死锁/1205 锁超时统一映射 409（控制器/服务内也通常捕获并转成更具体的 409 文案）。枚举通过 `JsonStringEnumConverter` 序列化为字符串（前端比较 `'PendingApproval'` 这类名称）。
-- **JWT 实时校验**：`OnTokenValidated` 每次请求查库比对 `IsActive/Role/DepartmentId`，停用/改角色/调岗后旧 Token 立即 401。Asp.NET 的 `[Authorize]` 只做登录校验，业务角色（尤其是“当前审批节点角色”）必须在 Service 层按快照动态判断。
+- **JWT 实时校验**：`OnTokenValidated` 每次请求查库比对 `IsActive/Role/DepartmentId/TokenVersion`，停用/改角色/调岗/重置密码后旧 Token 立即 401（`ResetPasswordAsync` 必须 `TokenVersion++`）。Asp.NET 的 `[Authorize]` 只做登录校验，业务角色（尤其是“当前审批节点角色”）必须在 Service 层按快照动态判断。
 - **DTO**：`DTOs/*.cs` 均为 positional record。验证特性必须写 `[param: Required(...)]` 等，写 `[property:]` 会在运行期 500。
 - **数据模型**：12 张表，`Data/AppDbContext.cs` 全局金额 `DECIMAL(18,2)`、税率 `DECIMAL(5,4)`；`User.Role`、`Claim.Status`、`ApproverRole`、`Action`、`NodeStatus` 以字符串落库；外键删除策略 Restrict/Cascade 有意区分（`ApprovalRecords` 为 Restrict，所以只有 `Draft` 可物理删除）。`migrations-init.sql` 是离线导出的 DDL 核对文件，需与迁移同步。
 
@@ -73,8 +73,9 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File tests/smoke-readonly.ps1
 - **8 状态机**（`Models/Enums.cs` 的 `ClaimStatus`）：`Draft`、`PendingApproval`、`PendingPayment`、`Completed`、`Rejected`、`Withdrawn`、`Cancelled`、`AuditRejected`。占用预算/发票、可编辑、可重提的状态集合集中在 `ClaimStatusSets`；在 EF LINQ 查询里请写显式 `==`/`||`（不要用静态数组 `Contains`），以保持 SQL 翻译稳定。
 - **审批链快照**：`ClaimApprovalSteps`（实例，`(ClaimId, Round, StepNo)` 唯一）与 `ApprovalRuleGroups/Steps`（管理员维护的模板）彻底分离。提交/重提时匹配 `[MinAmount, MaxAmount)` 启用规则（`Priority`、`Id` 升序），步骤号连续重排 1..N，并预检每级有可用审批人；模板修改/删除不影响历史单据。`ApprovalRecords` 是不可变审计流水，同样有 `(ClaimId, Round, StepNo)` 唯一索引。
 - **主表状态字段**：`CurrentStep`、`CurrentRound`、`CurrentApproverRole`、`BudgetMonth`（每次提交锁定为提交当月，跨月重提刷新）、`RuleGroupId`（仅追溯，无 FK）、`Version`。
+- **部门归属同步**：修改可编辑单据与提交/重提时，单据 `DepartmentId` 必须同步为申请人当前所属部门（管理员调岗后预算校验/占用、审批人预检、通知与主管审批统一按该部门，禁止混用 `user.DepartmentId` 与旧 `claim.DepartmentId`）。
 - **预算不存冗余已用字段**：`used = SUM(TotalAmount) WHERE DepartmentId + BudgetMonth + Status ∈ {PendingApproval, PendingPayment, Completed}`；驳回/撤回/稽核驳回自动释放。部门未设预算或超额时提交硬拦截；预算下调不得低于当月已用。
-- **发票号**：统一 `Trim().ToUpperInvariant()`；本单内查重、跨单在提交时按 `InvoiceOccupying`（含 `AuditRejected`，不含草稿/驳回/撤回/作废）强校验。税额与总额一律服务端重算，算法为逐行 `Round(Amount - Amount/(1+TaxRate), 2, AwayFromZero)` 后求和（前端预览须同步，见 `web/expense-web/src/utils/format.ts` 的整数分算法）。
+- **发票号**：统一 `Trim().ToUpperInvariant()`；本单内查重、跨单在提交时按 `InvoiceOccupying`（含 `AuditRejected`，不含草稿/驳回/撤回/作废）强校验。税额与总额一律服务端重算：单行税率先按 `DECIMAL(5,4)` 舍入到 4 位小数，再逐行 `Round(Amount - Amount/(1+TaxRate), 2, AwayFromZero)` 后求和（前端预览须同步，见 `web/expense-web/src/utils/format.ts` 的整数分算法）。
 - **自审回避**：排除申请人本人后必须有可用审批人；`Admin` 不能建/改/删业务报销；`DeptManager` 只能审本部门；`Finance` 在存在其他启用财务时不能复核/打款本人单据（单一财务演示环境例外）；本人单据不进入本人稽核列表。
 - **通知同事务**：用 `WorkflowNotify.AddNotifications` 往当前 `DbContext` 暂存，由调用方随业务变更一起 `SaveChangesAsync`，不要单独保存。
 

@@ -150,7 +150,7 @@ public sealed class TestApp : IAsyncLifetime
 
         _departmentIds = await db.Departments.AsNoTracking().OrderBy(d => d.Id).Select(d => d.Id).ToListAsync();
         _users = await db.Users.AsNoTracking().OrderBy(u => u.Id)
-            .Select(u => new UserBaseline(u.Id, u.Username, u.PasswordHash, u.RealName, u.Role, u.DepartmentId, u.IsActive))
+            .Select(u => new UserBaseline(u.Id, u.Username, u.PasswordHash, u.TokenVersion, u.RealName, u.Role, u.DepartmentId, u.IsActive))
             .ToListAsync();
         _categories = await db.ExpenseCategories.AsNoTracking().OrderBy(c => c.Id)
             .Select(c => new CategoryBaseline(c.Id, c.Code, c.Name, c.DefaultTaxRate, c.IsEnabled, c.SortOrder))
@@ -185,6 +185,7 @@ public sealed class TestApp : IAsyncLifetime
                 var b = _users.Single(x => x.Id == u.Id);
                 u.Username = b.Username;
                 u.PasswordHash = b.PasswordHash;
+                u.TokenVersion = b.TokenVersion;
                 u.RealName = b.RealName;
                 u.Role = b.Role;
                 u.DepartmentId = b.DepartmentId;
@@ -329,7 +330,7 @@ public sealed class TestApp : IAsyncLifetime
         return await action(db);
     }
 
-    private sealed record UserBaseline(int Id, string Username, string PasswordHash, string RealName, UserRole Role, int DepartmentId, bool IsActive);
+    private sealed record UserBaseline(int Id, string Username, string PasswordHash, int TokenVersion, string RealName, UserRole Role, int DepartmentId, bool IsActive);
     private sealed record CategoryBaseline(int Id, string Code, string Name, decimal DefaultTaxRate, bool IsEnabled, int SortOrder);
     private sealed record RuleStepBaseline(int StepNo, UserRole ApproverRole);
     private sealed record RuleBaseline(string Name, decimal MinAmount, decimal? MaxAmount, int Priority, bool IsEnabled, List<RuleStepBaseline> Steps);

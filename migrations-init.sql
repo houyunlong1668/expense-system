@@ -56,6 +56,7 @@ CREATE TABLE `Users` (
     `Id` int NOT NULL AUTO_INCREMENT,
     `Username` varchar(50) NOT NULL,
     `PasswordHash` varchar(256) NOT NULL,
+    `TokenVersion` int NOT NULL DEFAULT 0,
     `RealName` varchar(50) NOT NULL,
     `Role` varchar(30) NOT NULL,
     `DepartmentId` int NOT NULL,
@@ -213,6 +214,11 @@ DROP INDEX IX_ApprovalRecords_ClaimId_Round ON ApprovalRecords;
 
 INSERT INTO `__EFMigrationsHistory` (`MigrationId`, `ProductVersion`)
 VALUES ('20261224052130_HardenWorkflowFoundation', '10.0.12');
+
+ALTER TABLE `Users` ADD `TokenVersion` int NOT NULL DEFAULT 0;
+
+INSERT INTO `__EFMigrationsHistory` (`MigrationId`, `ProductVersion`)
+VALUES ('20261231030319_AddUserTokenVersion', '10.0.12');
 
 COMMIT;
 

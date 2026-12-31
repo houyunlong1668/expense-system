@@ -156,4 +156,43 @@ public class AdminTests(TestApp app) : IntegrationTestBase(app)
         });
         Assert.Equal(HttpStatusCode.BadRequest, badTaxRate.Status);
     }
+
+    [Fact]
+    public async Task ResetPassword_InvalidatesOldToken_Immediately()
+    {
+        var adminToken = await App.TokenAsync("admin");
+        var employeeDeptId = (await MeAsync(await App.TokenAsync("employee"))).DepartmentId;
+
+        var created = await App.PostAsync<AdminUserDto>("/api/admin/users", adminToken, new
+        {
+            username = "tst_reset_user",
+            realName = "重置密码测试",
+            role = "Employee",
+            departmentId = employeeDeptId,
+            password = "oldpass123"
+        });
+        Assert.Equal(HttpStatusCode.OK, created.Status);
+
+        var login = await App.PostAsync<LoginResponse>("/api/auth/login", null,
+            new { username = "tst_reset_user", password = "oldpass123" });
+        Assert.Equal(HttpStatusCode.OK, login.Status);
+        var oldToken = login.Data.Token;
+
+        // 重置前旧 Token 可用
+        Assert.Equal(HttpStatusCode.OK, (await App.GetAsync<UserInfoDto>("/api/auth/me", oldToken)).Status);
+
+        var reset = await App.PostAsync<object>(
+            $"/api/admin/users/{created.Data.Id}/reset-password", adminToken, new { newPassword = "newpass456" });
+        Assert.Equal(HttpStatusCode.OK, reset.Status);
+
+        // 重置后旧 Token 立即 401，旧密码不能登录，新密码可以登录
+        Assert.Equal(HttpStatusCode.Unauthorized, (await App.GetAsync<UserInfoDto>("/api/auth/me", oldToken)).Status);
+        var oldLogin = await App.PostAsync<LoginResponse>("/api/auth/login", null,
+            new { username = "tst_reset_user", password = "oldpass123" });
+        Assert.Equal(HttpStatusCode.Unauthorized, oldLogin.Status);
+        var newLogin = await App.PostAsync<LoginResponse>("/api/auth/login", null,
+            new { username = "tst_reset_user", password = "newpass456" });
+        Assert.Equal(HttpStatusCode.OK, newLogin.Status);
+        Assert.Equal(HttpStatusCode.OK, (await App.GetAsync<UserInfoDto>("/api/auth/me", newLogin.Data.Token)).Status);
+    }
 }

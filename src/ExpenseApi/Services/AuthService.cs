@@ -45,7 +45,8 @@ public class AuthService(AppDbContext db, IConfiguration config) : IAuthService
             new(ClaimTypes.Name, user.Username),
             new(ClaimTypes.GivenName, user.RealName),
             new(ClaimTypes.Role, user.Role.ToString()),
-            new("departmentId", user.DepartmentId.ToString())
+            new("departmentId", user.DepartmentId.ToString()),
+            new("tokenVersion", user.TokenVersion.ToString())
         };
 
         var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(config["Jwt:Key"]!));

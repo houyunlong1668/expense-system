@@ -110,5 +110,45 @@ public class ClaimDraftTests(TestApp app) : IntegrationTestBase(app)
         });
         Assert.Equal(HttpStatusCode.BadRequest, duplicateInClaim.Status);
         Assert.Contains("发票号码重复", duplicateInClaim.Message);
+
+        // 纯空格标题不允许创建草稿
+        var blankTitle = await App.PostAsync<ClaimDetailDto>("/api/claims/draft", employeeToken, new
+        {
+            title = "   ",
+            categoryId,
+            remark = "",
+            items = new[] { BuildItem("BLANK-TITLE-001", 100m) }
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, blankTitle.Status);
+        Assert.Contains("标题", blankTitle.Message);
+    }
+
+    [Fact]
+    public async Task TaxRate_IsRoundedToFourDecimals_BeforeTaxComputation()
+    {
+        var employeeToken = await App.TokenAsync("employee");
+        var categoryId = App.CategoryIdsByCode["TRAFFIC"];
+
+        var created = await App.PostAsync<ClaimDetailDto>("/api/claims/draft", employeeToken, new
+        {
+            title = "税率精度四舍五入",
+            categoryId,
+            remark = "",
+            items = new[] { BuildItem("TAX-PRECISION-001", 100m, 0.12345m) }
+        });
+
+        Assert.Equal(HttpStatusCode.OK, created.Status);
+        var item = Assert.Single(created.Data.Items);
+        Assert.Equal(0.1235m, item.TaxRate); // 落库 DECIMAL(5,4) 精度
+        Assert.Equal(10.99m, item.TaxAmount); // 按舍入后的 0.1235 计算：round(100 - 100/1.1235, 2)
+        Assert.Equal(item.TaxAmount, created.Data.TotalTaxAmount);
+
+        // 修改草稿走同一套校验与计算口径
+        var updated = await UpdateDraftAsync(
+            employeeToken, created.Data.Id, created.Data.Version, "税率精度四舍五入（改）", 100m, "TAX-PRECISION-001", 0.12345m);
+        Assert.Equal(HttpStatusCode.OK, updated.Status);
+        var updatedItem = Assert.Single(updated.Data.Items);
+        Assert.Equal(0.1235m, updatedItem.TaxRate);
+        Assert.Equal(10.99m, updatedItem.TaxAmount);
     }
 }

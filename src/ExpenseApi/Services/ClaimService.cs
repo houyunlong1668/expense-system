@@ -66,13 +66,14 @@ public class ClaimService(AppDbContext db, IWebHostEnvironment env, IConfigurati
         var user = await GetActiveUserAsync(userId);
         EnsureBusinessApplicant(user);
 
+        var title = NormalizeTitle(request.Title);
         var (items, totalAmount, totalTaxAmount) = await ValidateAndBuildItemsAsync(request.CategoryId, request.Items);
 
         var now = DateTime.Now;
         var claim = new ExpenseClaim
         {
             ClaimNo = string.Empty,
-            Title = request.Title.Trim(),
+            Title = title,
             UserId = userId,
             DepartmentId = user.DepartmentId,
             CategoryId = request.CategoryId,
@@ -123,6 +124,7 @@ public class ClaimService(AppDbContext db, IWebHostEnvironment env, IConfigurati
         if (claim.Version != request.Version)
             throw new BusinessException("该单据已被修改，请刷新页面获取最新内容后再保存", 409);
 
+        var title = NormalizeTitle(request.Title);
         var (items, totalAmount, totalTaxAmount) = await ValidateAndBuildItemsAsync(request.CategoryId, request.Items);
 
         // 明细采用“删除旧明细 + 插入新明细”的方式全量替换，确保主表汇总与明细永远一致
@@ -133,7 +135,9 @@ public class ClaimService(AppDbContext db, IWebHostEnvironment env, IConfigurati
             db.ExpenseItems.Add(item);
         }
 
-        claim.Title = request.Title.Trim();
+        // 同步申请人当前所属部门：管理员调岗后，修改/重提的单据按新部门占用预算并交由新部门主管审批
+        claim.DepartmentId = user.DepartmentId;
+        claim.Title = title;
         claim.CategoryId = request.CategoryId;
         claim.Remark = request.Remark?.Trim();
         claim.TotalAmount = totalAmount;
@@ -261,8 +265,6 @@ public class ClaimService(AppDbContext db, IWebHostEnvironment env, IConfigurati
         // 1. 锁定当月所有部门的预算行（ORDER BY Id 固定加锁顺序避免死锁），将本月提交串行化。
         //    行锁随事务提交/回滚自动释放，不存在命名锁连接池泄漏问题；同时防住跨部门同发票并发双过查重。
         var deptBudgets = await LockMonthlyBudgetsAsync(month);
-        if (!deptBudgets.TryGetValue(user.DepartmentId, out var budgetAmount) || budgetAmount <= 0)
-            throw new BusinessException($"本部门尚未设置 {month} 月度预算额度，请联系财务或管理员配置预算后再提交");
 
         // 2. 在获得预算锁之后再锁定单据主表行并加载明细，串行化同一单据的提交/撤回/审批，避免相互覆盖状态
         var claim = await db.ExpenseClaims
@@ -278,9 +280,17 @@ public class ClaimService(AppDbContext db, IWebHostEnvironment env, IConfigurati
         if (claim.Items.Count == 0)
             throw new BusinessException("报销明细为空，请先完善发票明细再提交");
 
+        // 同步申请人当前所属部门：提交/重提的预算校验、预算占用、审批人预检与审批归属统一使用该部门，
+        // 避免管理员调岗后出现“按新部门校验预算、占用记在旧部门、通知新部门主管却由旧部门主管审批”的错配
+        claim.DepartmentId = user.DepartmentId;
+        var departmentId = claim.DepartmentId;
+
+        if (!deptBudgets.TryGetValue(departmentId, out var budgetAmount) || budgetAmount <= 0)
+            throw new BusinessException($"本部门尚未设置 {month} 月度预算额度，请联系财务或管理员配置预算后再提交");
+
         // 3. 预算占用校验（已用额度只统计 3 种占用状态的单据，排除本单）
         var usedAmount = await db.ExpenseClaims
-            .Where(c => c.DepartmentId == user.DepartmentId
+            .Where(c => c.DepartmentId == departmentId
                 && c.BudgetMonth == month
                 && c.Id != claimId
                 && (c.Status == ClaimStatus.PendingApproval
@@ -350,7 +360,7 @@ public class ClaimService(AppDbContext db, IWebHostEnvironment env, IConfigurati
             if (!ClaimStatusSets.ApproverRoles.Contains(ts.ApproverRole))
                 throw new BusinessException($"审批规则「{matchedGroup.Name}」的第 {ts.StepNo} 步角色不合法（不能是员工或管理员），请联系管理员修正规则");
 
-            var approverIds = await WorkflowNotify.GetEligibleApproverIdsAsync(db, ts.ApproverRole, user.DepartmentId, userId);
+            var approverIds = await WorkflowNotify.GetEligibleApproverIdsAsync(db, ts.ApproverRole, departmentId, userId);
             if (approverIds.Count == 0)
                 throw new BusinessException($"第 {seqNo} 级审批角色为【{EnumLabels.RoleLabel(ts.ApproverRole)}】，但没有可审批的启用人员（排除您本人后需至少 1 人），请联系管理员配置审批人");
 
@@ -503,6 +513,14 @@ public class ClaimService(AppDbContext db, IWebHostEnvironment env, IConfigurati
             throw new BusinessException("系统管理员角色不办理业务报销", 403);
     }
 
+    private static string NormalizeTitle(string? title)
+    {
+        var trimmed = (title ?? string.Empty).Trim();
+        if (trimmed.Length == 0)
+            throw new BusinessException("报销事由标题不能为空或纯空格");
+        return trimmed;
+    }
+
     /// <summary>明细与主科目统一校验、规范化与价税分离计算（创建与修改共用同一套口径）</summary>
     private async Task<(List<ExpenseItem> Items, decimal TotalAmount, decimal TotalTaxAmount)> ValidateAndBuildItemsAsync(
         int categoryId, List<ClaimItemRequest>? rawItems)
@@ -540,18 +558,20 @@ public class ClaimService(AppDbContext db, IWebHostEnvironment env, IConfigurati
         if (duplicateInBatch != null)
             throw new BusinessException($"同一报销单内发票号码重复：{duplicateInBatch}");
 
-        // 价税分离：单行税额先四舍五入到 2 位小数，再求和作为主表税额合计
+        // 价税分离：税率先按库内 DECIMAL(5,4) 精度舍入到 4 位小数，单行税额再四舍五入到 2 位小数后求和，
+        // 保证落库税率与税额使用同一精度口径（避免 5 位以上小数导致重算不一致）
         var items = rawItems.Select(i =>
         {
             var amount = decimal.Round(i.Amount, 2, MidpointRounding.AwayFromZero);
+            var taxRate = decimal.Round(i.TaxRate, 4, MidpointRounding.AwayFromZero);
             return new ExpenseItem
             {
                 InvoiceNo = i.InvoiceNo.Trim().ToUpperInvariant(),
                 InvoiceDate = i.InvoiceDate.Date,
                 CategoryId = i.CategoryId,
                 Amount = amount,
-                TaxRate = i.TaxRate,
-                TaxAmount = decimal.Round(amount - amount / (1 + i.TaxRate), 2, MidpointRounding.AwayFromZero),
+                TaxRate = taxRate,
+                TaxAmount = decimal.Round(amount - amount / (1 + taxRate), 2, MidpointRounding.AwayFromZero),
                 Description = i.Description?.Trim() ?? string.Empty
             };
         }).ToList();

@@ -136,16 +136,19 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
                 var db = context.HttpContext.RequestServices.GetRequiredService<AppDbContext>();
                 var user = await db.Users.AsNoTracking()
                     .Where(u => u.Id == userId)
-                    .Select(u => new { u.IsActive, u.Role, u.DepartmentId })
+                    .Select(u => new { u.IsActive, u.Role, u.DepartmentId, u.TokenVersion })
                     .FirstOrDefaultAsync();
 
                 var tokenRole = context.Principal?.FindFirstValue(ClaimTypes.Role);
                 var tokenDept = context.Principal?.FindFirstValue("departmentId");
+                var tokenVersion = context.Principal?.FindFirstValue("tokenVersion");
                 if (user == null || !user.IsActive ||
                     user.Role.ToString() != tokenRole ||
-                    user.DepartmentId.ToString() != tokenDept)
+                    user.DepartmentId.ToString() != tokenDept ||
+                    !int.TryParse(tokenVersion, out var version) ||
+                    version != user.TokenVersion)
                 {
-                    context.Fail("账号已被停用或权限已变更，请重新登录");
+                    context.Fail("账号已被停用、权限已变更或密码已重置，请重新登录");
                 }
             }
         };
@@ -237,9 +240,7 @@ app.MapControllers();
 app.MapGet("/api/health", () => Results.Ok(new
 {
     status = "ok",
-    service = "ExpenseApi",
-    environment = app.Environment.EnvironmentName,
-    time = DateTime.Now
+    service = "ExpenseApi"
 }));
 
 app.Run();

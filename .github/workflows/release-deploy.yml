@@ -24,19 +24,30 @@ jobs:
     steps:
       - name: Resolve target ref
         id: target
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          REF="${{ github.event.release.tag_name || inputs.tag }}"
+          REF="${RELEASE_TAG:-${INPUT_TAG:-}}"
+          if [ -z "$REF" ]; then
+            echo "缺少部署目标 ref（Release tag 或 workflow_dispatch tag）" >&2
+            exit 1
+          fi
+          # 仅允许 tag/branch 常见字符，防止将输入直接拼入 shell 造成命令注入
+          case "$REF" in
+            *[!A-Za-z0-9._/-]*) echo "非法 ref：$REF" >&2; exit 1 ;;
+          esac
           echo "ref=$REF" >> "$GITHUB_OUTPUT"
           echo "Deploying ref: $REF"
 
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ steps.target.outputs.ref }}
 
       - name: Setup Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
@@ -50,7 +61,7 @@ jobs:
           npm run build
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v6
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
           dotnet-version: 10.0.201
 

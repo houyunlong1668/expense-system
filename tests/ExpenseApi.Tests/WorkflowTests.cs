@@ -281,4 +281,62 @@ public class WorkflowTests(TestApp app) : IntegrationTestBase(app)
         Assert.Equal(HttpStatusCode.OK, detail.Status);
         Assert.Equal("Draft", detail.Data.Status);
     }
+
+    [Fact]
+    public async Task DepartmentTransfer_ExistingDraft_SubmitsUnderNewDepartment()
+    {
+        var adminToken = await App.TokenAsync("admin");
+        var oldEmployeeToken = await App.TokenAsync("employee");
+        var oldManagerToken = await App.TokenAsync("manager"); // 研发部主管
+        var newManagerToken = await App.TokenAsync("market_mgr"); // 市场部主管
+
+        var users = await App.GetAsync<List<AdminUserDto>>("/api/admin/users", adminToken);
+        Assert.Equal(HttpStatusCode.OK, users.Status);
+        var employee = users.Data.Single(u => u.Username == "employee");
+        var marketEmp = users.Data.Single(u => u.Username == "market_emp");
+        var oldDeptId = employee.DepartmentId;
+        var newDeptId = marketEmp.DepartmentId;
+        Assert.NotEqual(oldDeptId, newDeptId);
+
+        // 调岗前在旧部门创建草稿
+        var draft = await CreateDraftAsync(oldEmployeeToken, "调岗前创建的草稿", 500m, "TRANSFER-001");
+
+        // 管理员把员工调到市场部；旧 Token 因部门变更立即 401
+        var moved = await App.PutAsync<AdminUserDto>($"/api/admin/users/{employee.Id}", adminToken, new
+        {
+            realName = employee.RealName,
+            role = "Employee",
+            departmentId = newDeptId,
+            isActive = true
+        });
+        Assert.Equal(HttpStatusCode.OK, moved.Status);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await App.GetAsync<UserInfoDto>("/api/auth/me", oldEmployeeToken)).Status);
+
+        // 重新登录后提交旧草稿：应按新部门校验预算、占用预算并交给新部门主管审批
+        var relogin = await App.PostAsync<LoginResponse>("/api/auth/login", null,
+            new { username = "employee", password = "123456" });
+        Assert.Equal(HttpStatusCode.OK, relogin.Status);
+        var newEmployeeToken = relogin.Data.Token;
+
+        var submitted = await SubmitAsync(newEmployeeToken, draft.Id);
+        Assert.Equal(HttpStatusCode.OK, submitted.Status);
+        Assert.Equal(newDeptId, submitted.Data.DepartmentId);
+        Assert.Equal("PendingApproval", submitted.Data.Status);
+        Assert.Equal("DeptManager", submitted.Data.CurrentApproverRole);
+
+        // 预算占用记在新部门，旧部门不占用
+        Assert.Equal(500m, await GetUsedAmountAsync(newDeptId));
+        Assert.Equal(0m, await GetUsedAmountAsync(oldDeptId));
+
+        // 新部门主管待办可见且可审批；旧部门主管不能审批
+        var newTodo = await App.GetAsync<List<ClaimSummaryDto>>("/api/approvals/todo", newManagerToken);
+        Assert.Contains(newTodo.Data, c => c.Id == draft.Id);
+
+        var oldReview = await ReviewAsync(oldManagerToken, draft.Id, "Approved", "旧部门主管审批", submitted.Data.Version);
+        Assert.Equal(HttpStatusCode.Forbidden, oldReview.Status);
+
+        var approved = await ReviewAsync(newManagerToken, draft.Id, "Approved", "新部门主管审批", submitted.Data.Version);
+        Assert.Equal(HttpStatusCode.OK, approved.Status);
+        Assert.Equal("PendingPayment", approved.Data.Status);
+    }
 }
